@@ -5,11 +5,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { getApi } from "../api";
 import { ApiError } from "../api/client";
 import { useAuthStore } from "../auth";
-import {
-  captureSignupSource,
-  identify as identifyAnalytics,
-  initAnalytics,
-} from "../analytics";
+import { captureSignupSource, identify as identifyAnalytics } from "../analytics";
 import { configStore } from "../config";
 import { normalizeCommandURL } from "../runtimes/commands";
 import { workspaceListOptions } from "../workspace/queries";
@@ -35,7 +31,6 @@ export function AuthInitializer({
   onLogin,
   storage = defaultStorage,
   cookieAuth,
-  identity,
 }: {
   children: ReactNode;
   onLogin?: () => void;
@@ -118,14 +113,6 @@ export function AuthInitializer({
             cfg.comment_delete_keep_replies_supported === true,
           );
         configStore.getState().setThemeStoreEnabled(cfg.theme_store_enabled === true);
-        if (cfg.posthog_key) {
-          initAnalytics({
-            key: cfg.posthog_key,
-            host: cfg.posthog_host || "",
-            appVersion: identity?.version,
-            environment: cfg.analytics_environment,
-          });
-        }
         configLoadedRef.current = true;
         return true;
       })
@@ -138,7 +125,7 @@ export function AuthInitializer({
       });
     configRequestRef.current = request;
     return request;
-  }, [identity?.version]);
+  }, []);
 
   useEffect(() => {
     // Stamp attribution before anything else — the signup event (server-side)
