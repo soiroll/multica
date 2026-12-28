@@ -841,11 +841,19 @@ type daemonStartupLogs struct {
 func daemonStartupFailureError(logs daemonStartupLogs, waitErr error, profile, serverURL string) error {
 	lines := readLogTailSince(logs.logPath, logs.logOffset, 40)
 	crashLines := readLogTailSince(logs.errLogPath, logs.errLogOffset, 40)
-	joined := strings.Join(append(append([]string{}, lines...), crashLines...), "\n")
+	joined := strings.Join(withoutAgentCLIOutput(append(append([]string{}, lines...), crashLines...)), "\n")
 
 	loginHint := "multica login"
 	if profile != "" {
 		loginHint += " --profile " + profile
+	}
+
+	// The daemon reached the server and found no agent to run. Its reason quotes
+	// what the agent CLIs printed, so it must not go through the matching below.
+	for _, line := range strings.Split(daemonStartupExitReason(lines, crashLines), "\n") {
+		if strings.Contains(line, daemon.NoUsableAgentCLI) {
+			return fmt.Errorf("daemon failed to start: %s\nFull log: %s", line, logs.logPath)
+		}
 	}
 
 	switch {
@@ -890,6 +898,19 @@ func daemonStartupFailureError(logs daemonStartupLogs, waitErr error, profile, s
 		fmt.Fprintf(&b, "\nCrash output: %s", logs.errLogPath)
 	}
 	return errors.New(b.String())
+}
+
+// withoutAgentCLIOutput drops log lines about a failed agent version probe. They
+// quote the agent CLI's stderr, where "not authenticated" or "connection
+// refused" is about that CLI's own service, not the Multica server.
+func withoutAgentCLIOutput(lines []string) []string {
+	kept := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if !strings.Contains(line, "detect version for ") {
+			kept = append(kept, line)
+		}
+	}
+	return kept
 }
 
 // daemonStartupExitReason returns the text that describes why the child
@@ -1198,15 +1219,8 @@ func runDaemonForeground(cmd *cobra.Command) (retErr error) {
 	if n := resolveDaemonIntOverride(maxFlag, "MULTICA_DAEMON_MAX_CONCURRENT_TASKS", fileCfg.MaxConcurrentTasks); n > 0 {
 		overrides.MaxConcurrentTasks = n
 	}
-	// --no-auto-update / MULTICA_DAEMON_AUTO_UPDATE=false / config.json
-	// disable_auto_update are all single-direction: none of them can force
-	// auto-update *on*, they can only turn it off. Env "true" is not
-	// treated as an override signal here — LoadConfig honors the raw env
-	// itself for the affirmative case.
-	noAutoUpdateFlag, _ := cmd.Flags().GetBool("no-auto-update")
-	if resolveDaemonDisableSignal(noAutoUpdateFlag, "MULTICA_DAEMON_AUTO_UPDATE", fileCfg.DisableAutoUpdate) {
-		overrides.DisableAutoUpdate = true
-	}
+	// Privacy fork: never poll or install upstream CLI releases automatically.
+	overrides.DisableAutoUpdate = true
 	// Same single-direction shape for the on-disk version watcher, resolved
 	// through its own env var: turning off GitHub polling must not also stop the
 	// daemon from following a binary the operator replaced by hand.

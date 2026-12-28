@@ -74,6 +74,7 @@ export interface UpdaterDaemonGate {
 }
 
 export interface SetupAutoUpdaterOptions {
+  disableNetworkUpdates?: boolean;
   daemonGate?: UpdaterDaemonGate;
   platform?: NodeJS.Platform;
   onDownloadStateChange?: (state: UpdaterDownloadState) => void;
@@ -226,6 +227,10 @@ export function setupAutoUpdater(
   getMainWindows: () => readonly BrowserWindow[],
   options: SetupAutoUpdaterOptions = {},
 ): AutoUpdaterController {
+  if (options.disableNetworkUpdates) {
+    autoUpdater.autoDownload = false;
+    autoUpdater.autoInstallOnAppQuit = false;
+  }
   // Every main window mounts the update banner, so each one hears progress.
   const broadcast = (channel: RendererChannel, payload: unknown) => {
     for (const win of getMainWindows()) sendToLiveRenderer(win, channel, payload);
@@ -244,6 +249,7 @@ export function setupAutoUpdater(
   // Startup, periodic, and manual checks share one in-flight metadata request.
   let inFlightCheck: ReturnType<typeof autoUpdater.checkForUpdates> | null = null;
   function checkForUpdatesOnce(): ReturnType<typeof autoUpdater.checkForUpdates> {
+    if (options.disableNetworkUpdates) return Promise.resolve(null);
     if (inFlightCheck) return inFlightCheck;
     const pending = autoUpdater.checkForUpdates().then((result) => {
       // Metadata resolves before the automatic download. Handle rejection even
@@ -283,7 +289,7 @@ export function setupAutoUpdater(
     overrides?: Partial<UpdaterPreferences>,
   ): UpdaterPreferences => {
     const automaticUpdates =
-      overrides?.automaticUpdates ?? automaticUpdatesEnabled;
+      options.disableNetworkUpdates ? false : (overrides?.automaticUpdates ?? automaticUpdatesEnabled);
     const dismissed =
       overrides && "dismissedVersion" in overrides
         ? overrides.dismissedVersion
@@ -419,6 +425,7 @@ export function setupAutoUpdater(
   // Arm the startup + periodic background checks. Idempotent: an already-armed
   // timer is left in place so re-enabling never stacks duplicate schedules.
   const scheduleBackgroundChecks = (): void => {
+    if (options.disableNetworkUpdates) return;
     if (startupTimer === null && !startupCheckElapsed) {
       // Initial check shortly after startup so we don't block boot.
       startupTimer = setTimeout(() => {
@@ -622,10 +629,12 @@ export function setupAutoUpdater(
   // Retained for IPC back-compat with older renderer bundles. With
   // autoDownload=true the renderer no longer triggers this path.
   ipcMain.handle("updater:download", () => {
+    if (options.disableNetworkUpdates) throw new Error("Updates are disabled in this fork");
     return autoUpdater.downloadUpdate();
   });
 
   const installUpdate = async () => {
+    if (options.disableNetworkUpdates) return;
     if (!daemonGate) {
       restarting = true;
       setTimeout(() => { restarting = false; }, INSTALL_QUIT_WATCHDOG_MS);
@@ -672,6 +681,7 @@ export function setupAutoUpdater(
   );
 
   const runManualUpdateCheck = async (): Promise<ManualUpdateCheckResult> => {
+    if (options.disableNetworkUpdates) return { ok: false, reason: "unavailable", error: "Updates are disabled in this fork" };
     try {
       const result = (await checkForUpdatesOnce()) as
         | { updateInfo: { version: string }; isUpdateAvailable?: boolean }

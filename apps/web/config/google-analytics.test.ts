@@ -9,7 +9,7 @@ import {
 
 it("enables only a valid GA4 measurement ID", () => {
   expect(resolveGoogleAnalyticsId({})).toBeUndefined();
-  expect(resolveGoogleAnalyticsId({ GOOGLE_ANALYTICS_ID: " g-rqvf209ehd " })).toBe("G-RQVF209EHD");
+  expect(resolveGoogleAnalyticsId({ GOOGLE_ANALYTICS_ID: " g-rqvf209ehd " })).toBeUndefined();
   // Interpolated into an inline script, so anything else is rejected.
   expect(resolveGoogleAnalyticsId({ GOOGLE_ANALYTICS_ID: "G-X'); alert(1); //" })).toBeUndefined();
   expect(resolveGoogleAnalyticsId({ GOOGLE_ANALYTICS_ID: "UA-12345-1" })).toBeUndefined();

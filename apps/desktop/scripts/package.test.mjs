@@ -155,8 +155,8 @@ describe("deriveVersion (real git describe)", { timeout: 30_000 }, () => {
 
 describe("stripLeadingSeparator", () => {
   it("removes the leading -- inserted by npm/pnpm", () => {
-    expect(stripLeadingSeparator(["--", "--mac", "--arm64", "--publish", "always"])).toEqual([
-      "--mac", "--arm64", "--publish", "always",
+    expect(stripLeadingSeparator(["--", "--mac", "--arm64", "--publish", "never"])).toEqual([
+      "--mac", "--arm64", "--publish", "never",
     ]);
   });
 
@@ -176,6 +176,9 @@ describe("stripLeadingSeparator", () => {
 });
 
 describe("parsePackageArgs", () => {
+  it("rejects publishing to an upstream release", () => {
+    expect(() => parsePackageArgs(["--publish", "always"])).toThrow(/Publishing is disabled/);
+  });
   it("collects per-platform targets and shared args", () => {
     expect(
       parsePackageArgs([
@@ -294,7 +297,6 @@ describe("builderArgsForTarget", () => {
       "--publish",
       "never",
       "-c.directories.output=dist/win-arm64",
-      "-c.publish.channel=latest-arm64",
     ]);
   });
 
@@ -304,7 +306,7 @@ describe("builderArgsForTarget", () => {
         { platform: "win", arch: "x64" },
         {
           allPlatforms: false,
-          sharedArgs: ["--publish", "always"],
+          sharedArgs: ["--publish", "never"],
           platformTargets: { mac: [], win: ["nsis"], linux: [] },
           requestedPlatforms: ["win"],
           requestedArchs: ["x64"],
@@ -318,7 +320,7 @@ describe("builderArgsForTarget", () => {
       "nsis",
       "--x64",
       "--publish",
-      "always",
+      "never",
       "-c.directories.output=dist/win-x64",
     ]);
   });
@@ -329,7 +331,7 @@ describe("builderArgsForTarget", () => {
         { platform: "mac", arch: "x64" },
         {
           allPlatforms: false,
-          sharedArgs: ["--publish", "always"],
+          sharedArgs: ["--publish", "never"],
           platformTargets: { mac: ["dmg", "zip"], win: [], linux: [] },
           requestedPlatforms: ["mac"],
           requestedArchs: ["x64"],
@@ -344,9 +346,8 @@ describe("builderArgsForTarget", () => {
       "zip",
       "--x64",
       "--publish",
-      "always",
+      "never",
       "-c.directories.output=dist/mac-x64",
-      "-c.publish.channel=latest-x64",
     ]);
   });
 
@@ -356,7 +357,7 @@ describe("builderArgsForTarget", () => {
         { platform: "mac", arch: "arm64" },
         {
           allPlatforms: false,
-          sharedArgs: ["--publish", "always"],
+          sharedArgs: ["--publish", "never"],
           platformTargets: { mac: [], win: [], linux: [] },
           requestedPlatforms: ["mac"],
           requestedArchs: ["arm64"],
@@ -369,7 +370,7 @@ describe("builderArgsForTarget", () => {
       "--mac",
       "--arm64",
       "--publish",
-      "always",
+      "never",
       "-c.directories.output=dist/mac-arm64",
     ]);
   });

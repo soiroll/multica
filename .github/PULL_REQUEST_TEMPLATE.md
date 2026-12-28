@@ -20,10 +20,7 @@
 
 ## Screenshots
 
-<!-- For UI or interaction changes, show the affected states in the running app.
-For internal PRs, keep screenshots and recordings on the Multica issue. Refer to it by key only. GitHub attachments are optional.
-For external PRs, attach screenshots or a recording here using scripts/pr-shots or the GitHub editor. See CONTRIBUTING.md#screenshots-and-recordings.
-Prefer before/after comparisons. For new screens, show the after state. For changes without UI impact, write "N/A" and explain why. -->
+<!-- Keep screenshots and recordings local. Review and redact any evidence before sharing. -->
 
 <!-- Link the issue this PR resolves so it closes on merge. -->
 Closes #

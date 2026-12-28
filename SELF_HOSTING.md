@@ -88,9 +88,7 @@ make selfhost
 
 When `.env` is missing, `make selfhost` and `make selfhost-build` copy `.env.example` and generate random values for `JWT_SECRET`, `POSTGRES_PASSWORD` and `MULTICA_VCS_SECRET_KEY`. They reuse an existing `.env`.
 
-By default it pulls the latest stable release images from GHCR. To build the backend/web from your current checkout instead, run `make selfhost-build`.
-If the selected GHCR tag has not been published yet, `make selfhost` now tells you to fall back to `make selfhost-build`.
-`make selfhost-build` uses local `multica-backend:dev` / `multica-web:dev` tags, so it does not overwrite the pulled `:latest` images.
+Both targets build the current checkout locally. Prebuilt upstream images do not contain the fork hardening.
 
 Both targets poll `/health` for about a minute. If the backend still does not respond, an `exited`, `dead` or `restarting` container makes the command fail with instructions for checking the logs. For other or unknown states, the command can exit successfully with `Services are still starting`.
 
@@ -201,6 +199,38 @@ multica daemon status
 2. Navigate to **Team → Runtimes** in the sidebar — you should see your machine listed
 3. Go to **Team → Agents** and create a new agent
 4. Create an issue and assign it to your agent — it will pick up the task automatically
+
+### Review an agent’s changes before opening a pull request
+
+If only reviewers push to your repository, ask the agent to commit without pushing and report the starting commit, checkout path and test command on the issue. For a managed repository, use the path printed by `multica repo checkout`, not the parent task directory.
+
+Once the run stops, set `base` to that starting commit. In the agent's checkout, check that the commits and files belong to this issue:
+
+```bash
+git status --short
+git log --oneline --stat "$base"..HEAD
+git diff "$base" HEAD
+```
+
+Stop if the checkout is dirty or the range includes unrelated changes or merge commits. The export omits uncommitted files and skips merges. Run the project's checks here first.
+
+Export promptly, before closing the issue. The daemon can remove the task directory, including unpushed commits (see [Workspace garbage collection](CLI_AND_DAEMON.md#workspace-garbage-collection)). Set `patch` to a new absolute file path outside the entire task directory and the review clone. Save the output of `git log --reverse --format=%B "$base"..HEAD` alongside the patch for comparison, then export the reviewed commits:
+
+```bash
+git format-patch --binary --stdout "$base"..HEAD > "$patch"
+```
+
+In a clean clone of the target repository, point `patch` at the exported file. Replace `main` and `review/issue-123` with your target and a new review branch:
+
+```bash
+git fetch origin &&
+  git switch --no-track -c review/issue-123 origin/main &&
+  git am --no-3way --keep-non-patch "$patch"
+```
+
+If a patch conflicts, run `git am --abort` and ask for an update against the current target. After a successful replay, compare `git log --reverse --format=%B origin/main..HEAD` with the saved messages. **Stop if they differ.** `--keep-non-patch` preserves prefixes such as `[MUL-1]`, but a line containing only `---` in a commit body can still truncate the message and remove trailers.
+
+Inspect `git diff origin/main...HEAD` and rerun the same checks. If they pass, push only the review branch and open a pull request. Link it and both sets of test results on the issue. After approval and merge, record the merge commit there and retire the review branch.
 
 ---
 
@@ -521,15 +551,9 @@ This reconfigures the CLI for multica.ai, re-authenticates, and restarts the dae
 
 > Your local Docker services are unaffected. Stop them separately if you no longer need them.
 
-## Upgrading
+## Local source upgrades
 
-```bash
-docker compose -f docker-compose.selfhost.yml pull
-docker compose -f docker-compose.selfhost.yml up -d
-```
-
-Pin `MULTICA_IMAGE_TAG` in `.env` to an exact version like `v0.2.4` if you want to stay on a specific release. Migrations run automatically on backend startup.
-If the selected GHCR tag has not been published yet, fall back to `make selfhost-build` or `docker compose -f docker-compose.selfhost.yml -f docker-compose.selfhost.build.yml up -d --build`.
+After reviewing the upstream import and reapplying the hardening script, run `make selfhost-build`. Migrations run automatically on backend startup.
 
 > **Upgrading from `v0.3.4` to `v0.3.5+` fails with `refusing to drop legacy daily rollups: ...`?** That's migration `103`'s fail-closed guard: it requires `task_usage_hourly` to be seeded before the legacy daily rollups are dropped. As of MUL-2957 `migrate up` runs that backfill automatically right before applying `103`, so the upgrade completes in a single invocation. If you are still on a pre-MUL-2957 binary or the auto-hook fails, run `backfill_task_usage_hourly` manually first, then re-run the upgrade. Full instructions in [Advanced Configuration → Usage Dashboard Rollup](SELF_HOSTING_ADVANCED.md#usage-dashboard-rollup).
 

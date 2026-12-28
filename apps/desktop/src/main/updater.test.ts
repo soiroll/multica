@@ -244,6 +244,19 @@ describe("setupAutoUpdater", () => {
     rmSync(ctx.userDataPath, { recursive: true, force: true });
   });
 
+  it("blocks upstream checks and installation in the privacy fork", async () => {
+    const controller = setupAutoUpdater(() => [], { disableNetworkUpdates: true });
+    await expect(invokeIpc("updater:get-preferences")).resolves.toEqual({ automaticUpdates: false });
+    await invokeIpc("updater:set-automatic-updates", true);
+    await vi.advanceTimersByTimeAsync(60_000);
+    await expect(controller.checkForUpdates()).resolves.toMatchObject({ ok: false, reason: "unavailable" });
+    await expect(invokeIpc("updater:download")).rejects.toThrow(/disabled/);
+    await controller.installUpdate();
+    expect(ctx.checkForUpdates).not.toHaveBeenCalled();
+    expect(ctx.downloadUpdate).not.toHaveBeenCalled();
+    expect(ctx.quitAndInstall).not.toHaveBeenCalled();
+  });
+
   it("enables automatic background updates by default", async () => {
     setupAutoUpdater(() => []);
 

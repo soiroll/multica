@@ -1395,6 +1395,7 @@ function startPrimaryInstance(): void {
 
     // Register first so the update quit gate can block daemon autoStop.
     const updaterController = setupAutoUpdater(() => mainWindows.all(), {
+      disableNetworkUpdates: true,
       // Windows only (the updater ignores it elsewhere): stop the bundled
       // daemon before the installer runs so multica.exe is replaced. #8823
       daemonGate: {

@@ -2,9 +2,7 @@
 
 ## Reporting a Vulnerability
 
-Report vulnerabilities privately through GitHub: open the repository's **Security** tab and choose **Report a vulnerability**, or use [this link](https://github.com/multica-ai/multica/security/advisories/new). Do not open a public issue, pull request, or discussion for a vulnerability.
-
-Include the affected component, the version or commit, steps to reproduce, and the impact you observed. We acknowledge reports, keep the reporter updated in the advisory, and credit the reporter when the advisory is published unless they prefer otherwise.
+Report fork vulnerabilities privately to the fork operator. Do not upload credentials, logs, customer data, or private repository details to the upstream project.
 
 ## Fixing a Vulnerability
 

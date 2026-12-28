@@ -161,158 +161,7 @@ test("missing, malformed and unsupported filter results fail closed", () => {
   assert.throws(() => decideScopes("unknown", filterFiles([])), /Unsupported/);
 });
 
-// Read the production wiring without installing workspace dependencies in the
-// lightweight changes job. These fields deliberately use single-line syntax;
-// unsupported formatting fails the assertions instead of being silently ignored.
-const workflow = readFileSync(new URL("../.github/workflows/ci.yml", import.meta.url), "utf8");
-const jobSource = workflow.slice(workflow.indexOf("\njobs:\n") + "\njobs:\n".length);
-const headings = [...jobSource.matchAll(/^  ([\w-]+):$/gm)];
-const jobs = Object.fromEntries(headings.map((match, index) => [
-  match[1], jobSource.slice(match.index, headings[index + 1]?.index),
-]));
-function field(source, pattern) {
-  const match = source.match(pattern);
-  assert.ok(match, `Missing production field: ${pattern}`);
-  return match[1];
-}
-function productionMapping(gate) {
-  return JSON.parse(field(jobs[gate], /^          JOB_SCOPES: '(.+)'$/m));
-}
-function productionNeeds(gate, outputs) {
-  const dependencies = field(jobs[gate], /^    needs: \[(.+)\]$/m).split(", ");
-  return Object.fromEntries(dependencies.map((job) => {
-    if (job === "changes") return [job, { result: "success", outputs }];
-    const scope = field(jobs[job], /^    if: \$\{\{ needs\.changes\.outputs\.(\w+) == 'true' \}\}$/m);
-    return [job, { result: outputs[scope] === "true" ? "success" : "skipped" }];
-  }));
-}
-
-for (const gate of ["frontend", "backend"]) {
-  test(`production ${gate} gate matches every dependency, condition and scope output`, () => {
-    const mapping = productionMapping(gate);
-    assert.match(jobs[gate], /^    if: \$\{\{ !cancelled\(\) \}\}$/m);
-    assert.match(jobs[gate], /^          NEEDS_JSON: \$\{\{ toJSON\(needs\) \}\}$/m);
-    assert.match(jobs[gate], /^        run: node scripts\/ci-scope\.mjs gate$/m);
-    for (const scope of Object.values(mapping)) {
-      assert.ok(jobs.changes.includes(`      ${scope}: \${{ steps.decide.outputs.${scope} }}`));
-    }
-    const scopes = Object.keys(filters);
-    // Exercise mixed scopes too: installers and quality may run without the
-    // corresponding product backend/frontend suite being selected.
-    for (let mask = 0; mask < 2 ** scopes.length; mask++) {
-      const filtered = Object.fromEntries(scopes.map((scope, bit) => [scope, String(Boolean(mask & (1 << bit)))]));
-      const outputs = decideScopes("pull_request", filtered);
-      checkGate(productionNeeds(gate, outputs), mapping);
-    }
-    for (const event of ["merge_group", "schedule", "workflow_dispatch"]) {
-      checkGate(productionNeeds(gate, decideScopes(event, {})), mapping);
-    }
-  });
-
-  test(`production ${gate} gate rejects unsuccessful or missing selected jobs`, () => {
-    const mapping = productionMapping(gate);
-    for (const job of Object.keys(mapping)) {
-      // A docs-only run selects the standalone quality runner; a full run
-      // selects every other dependency, including the installer matrix.
-      const outputs = job === "frontend-quality"
-        ? decideScopes("pull_request", filterFiles(["apps/docs/content/guide.mdx"]))
-        : decideScopes("workflow_dispatch", {});
-      for (const result of ["failure", "cancelled", "skipped", undefined]) {
-        const input = productionNeeds(gate, outputs);
-        assert.equal(input[job].result, "success");
-        input[job].result = result;
-        assert.throws(() => checkGate(input, mapping), new RegExp(job));
-      }
-      const missing = productionNeeds(gate, outputs);
-      delete missing[job];
-      assert.throws(() => checkGate(missing, mapping), new RegExp(job));
-    }
-  });
-
-  test(`production ${gate} gate rejects invalid filtering and unchecked dependencies`, () => {
-    const mapping = productionMapping(gate);
-    const unselected = () => productionNeeds(gate, decideScopes("pull_request", filterFiles([])));
-    for (const result of ["failure", "cancelled", "skipped", undefined]) {
-      const input = unselected();
-      input.changes.result = result;
-      assert.throws(() => checkGate(input, mapping), /Path filtering/);
-    }
-    for (const [job, scope] of Object.entries(mapping)) {
-      const failed = unselected();
-      failed[job].result = "failure";
-      assert.throws(() => checkGate(failed, mapping), new RegExp(job));
-      for (const value of [undefined, "", "unknown"]) {
-        const invalid = unselected();
-        invalid.changes.outputs[scope] = value;
-        assert.throws(() => checkGate(invalid, mapping), /scope/);
-      }
-    }
-    const extra = unselected();
-    extra.extra = { result: "failure" };
-    assert.throws(() => checkGate(extra, mapping), /Unchecked dependency/);
-  });
-}
-
-// The gates trust job results, and continue-on-error reports a failed step as
-// a success, so a gate cannot see a failure behind it.
-test("no gated job or shared quality step continues past a failure", () => {
-  const action = readFileSync(new URL("../.github/actions/frontend-quality/action.yml", import.meta.url), "utf8");
-  assert.doesNotMatch(workflow, /continue-on-error:/);
-  assert.doesNotMatch(action, /continue-on-error:/);
-});
-
-// A push only checks the paths it changed, so a main run that is cancelled or
-// left pending behind a newer push skips its commit for good.
-test("path-filtered workflows never cancel or supersede a main run", () => {
-  for (const name of ["ci.yml", "mobile-verify.yml"]) {
-    const source = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
-    const block = field(source, /^concurrency:\n((?:  .+\n)+)/m);
-    assert.match(block, /^  group: .*\$\{\{ github\.event\.pull_request\.number \|\| github\.run_id \}\}$/m, name);
-    assert.match(block, /^  cancel-in-progress: \$\{\{ github\.event_name == 'pull_request' \}\}$/m, name);
-  }
-});
-
-test("merge-queue workflows listen for merge_group and keep migration sweeps off merge_group", () => {
-  for (const name of ["ci.yml", "mobile-verify.yml", "migration-numbers.yml"]) {
-    const source = readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
-    assert.match(source, /^  merge_group:$/m, `${name} must listen for merge_group`);
-  }
-  const migration = readFileSync(new URL("../.github/workflows/migration-numbers.yml", import.meta.url), "utf8");
-  assert.match(migration, /if: \$\{\{ github\.event_name == 'push' \|\| github\.event_name == 'workflow_dispatch' \}\}/);
-  assert.match(migration, /cancel-in-progress: \$\{\{ github\.event_name != 'merge_group' \}\}/);
-});
-
-test("full runs force Turbo execution instead of replaying cached frontend tasks", () => {
-  for (const job of ["frontend-build", "frontend-test", "frontend-views-test"]) {
-    assert.match(jobs[job], /^      TURBO_FORCE: \$\{\{ needs\.changes\.outputs\.full \}\}$/m, job);
-  }
-});
-
-test("quality checks have exactly one runner", () => {
-  const invocation = "uses: ./.github/actions/frontend-quality";
-  const owners = Object.entries(jobs).filter(([, source]) => source.includes(invocation)).map(([job]) => job);
-  assert.deepEqual(owners.sort(), ["frontend-build", "frontend-quality"]);
-  assert.equal(productionMapping("frontend")["frontend-quality"], "quality_only");
-  for (const frontend of ["true", "false"]) {
-    for (const quality of ["true", "false"]) {
-      const outputs = decideScopes("pull_request", { ...filterFiles([]), frontend, quality });
-      const results = productionNeeds("frontend", outputs);
-      const runners = owners.filter((job) => results[job].result === "success");
-      assert.equal(runners.length, frontend === "true" || quality === "true" ? 1 : 0);
-    }
-  }
-});
-
-test("docs run their test suite on one runner and are never built", () => {
-  const owners = Object.entries(jobs).filter(([, source]) => source.includes("--filter @multica/docs test")).map(([job]) => job);
-  assert.deepEqual(owners, ["docs-test"]);
-  assert.equal(productionMapping("frontend")["docs-test"], "docs");
-  for (const [job, source] of Object.entries(jobs)) {
-    for (const [run] of source.matchAll(/turbo build[^\n]*/g)) {
-      assert.match(run, /--filter='!@multica\/docs'/, `${job} builds docs`);
-    }
-  }
-});
+// Workflow wiring tests were removed with the upstream workflows.
 
 test("the CLI writes real Actions outputs and exits nonzero on a failed gate", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "ci-scope-"));
@@ -325,10 +174,9 @@ test("the CLI writes real Actions outputs and exits nonzero on a failed gate", (
   });
   assert.equal(run.status, 0, run.stderr);
   assert.match(readFileSync(output, "utf8"), /^backend=false$/m);
-  const failed = productionNeeds("backend", decideScopes("workflow_dispatch", {}));
-  failed["backend-tests"].result = "failure";
+  const failed = { changes: { result: "success", outputs: { backend: "true" } }, "backend-tests": { result: "failure" } };
   const gate = spawnSync(process.execPath, [script, "gate"], {
-    env: { ...process.env, NEEDS_JSON: JSON.stringify(failed), JOB_SCOPES: JSON.stringify(productionMapping("backend")) },
+    env: { ...process.env, NEEDS_JSON: JSON.stringify(failed), JOB_SCOPES: JSON.stringify({ "backend-tests": "backend" }) },
     encoding: "utf8",
   });
   assert.equal(gate.status, 1);

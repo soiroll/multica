@@ -256,3 +256,10 @@ func TestAutoUpdateLoop_EarlyExits(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultRunUpdateDisabledInFork(t *testing.T) {
+	d := &Daemon{}
+	if output, err := d.runUpdate("v1.2.3"); err == nil || output != "" {
+		t.Fatalf("runUpdate = %q, %v; want failure without download", output, err)
+	}
+}

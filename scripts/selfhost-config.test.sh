@@ -127,7 +127,7 @@ node -e '
   want("backend COLLAB_SECRET", backend.COLLAB_SECRET, "collab-secret-from-env");
   want("collab COLLAB_SECRET", collab.environment.COLLAB_SECRET, "collab-secret-from-env");
   want("collab MULTICA_API_URL", collab.environment.MULTICA_API_URL, "http://backend:8096");
-  want("collab image", collab.image, "ghcr.io/multica-ai/multica-collab:latest");
+  want("collab image", collab.image, "multica-collab:dev");
   want("backend FF_ISSUE_DESCRIPTION_LIVE", backend.FF_ISSUE_DESCRIPTION_LIVE, "true");
   if (collab.ports && collab.ports.length) throw new Error("collab must not publish a port; editors reach it through the backend");
 ' "$collab_config"
@@ -634,7 +634,7 @@ if [ "$(published_port frontend)" != "3000" ]; then
 fi
 
 # The recipes must delegate instead of re-deriving the port.
-for expected_call in 'bash scripts/selfhost-wait.sh official' 'bash scripts/selfhost-wait.sh build'; do
+for expected_call in 'bash scripts/selfhost-wait.sh build'; do
   if ! grep -Fq "$expected_call" Makefile; then
     echo "Makefile must call the shared wait script: $expected_call"
     exit 1

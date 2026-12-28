@@ -224,6 +224,9 @@ export function parsePackageArgs(argv) {
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
+    if ((token === "--publish" && argv[i + 1] !== "never") || token.startsWith("--publish=") || token === "-p") {
+      throw new Error("Publishing is disabled in this fork");
+    }
     if (token === "--all-platforms") {
       allPlatforms = true;
       continue;
@@ -336,23 +339,13 @@ export function builderArgsForTarget(
   }
   builderArgs.push(`--${target.arch}`);
   builderArgs.push(...parsed.sharedArgs);
+  if (!parsed.sharedArgs.includes("--publish")) builderArgs.push("--publish", "never");
   if (useScopedOutputDir) {
     builderArgs.push(
       `-c.directories.output=dist/${target.platform}-${target.arch}`,
     );
   }
-  // electron-builder only adds an architecture suffix to Linux update
-  // metadata. Windows x64/arm64 would both publish `latest.yml`, while macOS
-  // arm64/x64 would both publish `latest-mac.yml`. Keep the established x64
-  // Windows and arm64 macOS feeds unchanged for installed clients, and route
-  // the additional architectures to explicit channels. updater.ts pins the
-  // matching channel at runtime.
-  if (target.platform === "win" && target.arch === "arm64") {
-    builderArgs.push("-c.publish.channel=latest-arm64");
-  }
-  if (target.platform === "mac" && target.arch === "x64") {
-    builderArgs.push("-c.publish.channel=latest-x64");
-  }
+  // Local builds must never publish to an upstream release.
   return builderArgs;
 }
 

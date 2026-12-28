@@ -2,23 +2,19 @@
 # Container images
 # -----------------------------------------------------------------------------
 images:
+  # Preload locally built images onto each node, or explicitly configure your own registry.
   backend:
-    repository: ghcr.io/multica-ai/multica-backend
-    # Empty defaults to Chart.appVersion. Released OCI charts set appVersion to
-    # the Git tag (for example v0.3.5), so installs use matching app images.
-    tag: ""
-    pullPolicy: IfNotPresent
+    repository: multica-backend
+    tag: dev
+    pullPolicy: Never
   frontend:
-    repository: ghcr.io/multica-ai/multica-web
-    # Empty defaults to Chart.appVersion. Set explicitly to override.
-    tag: ""
-    pullPolicy: IfNotPresent
-  # Only pulled when collab.enabled=true.
+    repository: multica-web
+    tag: dev
+    pullPolicy: Never
   collab:
-    repository: ghcr.io/multica-ai/multica-collab
-    # Empty defaults to Chart.appVersion. Set explicitly to override.
-    tag: ""
-    pullPolicy: IfNotPresent
+    repository: multica-collab
+    tag: dev
+    pullPolicy: Never
   postgres:
     repository: pgvector/pgvector
     tag: pg17

@@ -15,3 +15,9 @@ func TestRunUpdateRejectsNonPositiveDownloadTimeout(t *testing.T) {
 		t.Fatalf("runUpdate error = %v, want download timeout validation", err)
 	}
 }
+
+func TestRunUpdateDisabledInFork(t *testing.T) {
+	if err := runUpdate(nil, nil); err == nil || !strings.Contains(err.Error(), "disabled in this fork") {
+		t.Fatalf("runUpdate error = %v, want disabled update", err)
+	}
+}
