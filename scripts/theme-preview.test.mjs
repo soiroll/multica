@@ -140,7 +140,7 @@ const EXPECTED = [
   {
     what: "the issue peek panel",
     find: (els) => els.filter((el) => "data-issue-peek" in el.attrs),
-    classes: ["ring-floating-border", "shadow-[var(--floating-shadow)]"],
+    classes: ["border-border", "bg-background"],
     source: "packages/views/issues/components/issue-peek.tsx",
   },
   {
@@ -160,6 +160,12 @@ const EXPECTED = [
     ],
     source: "packages/ui/components/ui/switch.tsx",
   },
+  {
+    what: "the avatars",
+    find: (els) => els.filter((el) => el.attrs["data-slot"] === "avatar"),
+    classes: ["rounded-avatar"],
+    source: "packages/ui/components/common/actor-avatar.tsx",
+  },
   ...[
     ["open", "git-pull-request-arrow"],
     ["merged", "git-merge"],
@@ -172,7 +178,14 @@ const EXPECTED = [
   })),
   {
     what: "the small buttons",
-    find: (els) => els.filter((el) => "data-variant" in el.attrs && ["sm", "icon-sm", "icon-xs"].includes(el.attrs["data-size"])),
+    // The composer's send button is the one round button (submit-button.tsx).
+    find: (els) =>
+      els.filter(
+        (el) =>
+          el.attrs["data-slot"] === "button" &&
+          ["sm", "icon-sm", "icon-xs"].includes(el.attrs["data-size"]) &&
+          !el.classes.has("rounded-full"),
+      ),
     classes: ["rounded-button-sm"],
     source: "packages/ui/components/ui/button.tsx",
   },
@@ -192,11 +205,11 @@ const NOT_DRAWN = {
     tooltip: "no tooltip is open",
     input: "the page has no text input",
     button: "only small buttons are on the page",
-    avatar: "actor avatars are round (rounded-full) in the app",
     "board-column": "the page shows the list, not the board",
     "board-card": "the page shows the list, not the board",
   },
   color: {
+    "floating-border": "no floating overlay is open (the docked issue peek uses border-border)",
     "menu-item-hover": "no menu is open",
     "menu-item-hover-foreground": "no menu is open",
     "nav-item-hover": "hover",
@@ -214,6 +227,8 @@ const NOT_DRAWN = {
     "status-backlog": "no backlog issue is listed",
     "status-blocked": "no blocked issue is listed",
     "status-cancelled": "no cancelled issue is listed",
+    "status-started": "the page shows no project status or uncoloured custom status",
+    "status-started-foreground": "the page shows no project status badge",
     "priority-none": "every listed issue has a priority",
     "pr-merged-text": "the issue's pull request list is not shown",
   },

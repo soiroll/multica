@@ -3,10 +3,17 @@
 import { useCallback, useEffect, useRef, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getApi } from "../api";
-import { ApiError } from "../api/client";
+import {
+  ACCESS_NOT_ALLOWED_CODE,
+  ApiError,
+  isAccessNotAllowedError,
+  type SessionEndReason,
+} from "../api/client";
 import { useAuthStore } from "../auth";
 import { captureSignupSource, identify as identifyAnalytics } from "../analytics";
-import { configStore } from "../config";
+import { billingAvailabilityOptions } from "../billing/availability";
+import { configStore, featureFlagEnabled } from "../config";
+import { BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG } from "../feature-flags";
 import { normalizeCommandURL } from "../runtimes/commands";
 import { workspaceListOptions } from "../workspace/queries";
 import { createLogger } from "../logger";
@@ -52,6 +59,7 @@ export function AuthInitializer({
     if (configLoadedRef.current) return Promise.resolve(true);
     if (configRequestRef.current) return configRequestRef.current;
 
+    configStore.getState().setConfigStatus("loading");
     configStore.getState().setDaemonConfigStatus("loading");
     const request = getApi()
       .getConfig()
@@ -67,6 +75,8 @@ export function AuthInitializer({
         configStore.getState().setAuthConfig({
           allowSignup: cfg.allow_signup,
           googleClientId: cfg.google_client_id,
+          // Explicit self-host opt-in; absent/false keeps CLI callbacks loopback-only.
+          allowPrivateCliCallback: cfg.allow_private_cli_callback === true,
           // Old servers omit this field — treat that as "creation allowed"
           // (the managed-cloud default) rather than blocking the UI.
           workspaceCreationDisabled: cfg.workspace_creation_disabled === true,
@@ -86,6 +96,10 @@ export function AuthInitializer({
           daemonSetupTarget,
         });
         configStore.getState().setFeatureFlags(cfg.feature_flags);
+        qc.setQueryData(
+          billingAvailabilityOptions().queryKey,
+          featureFlagEnabled(cfg.feature_flags, BILLING_WORKSPACE_SUBSCRIPTIONS_FLAG),
+        );
         configStore.getState().setServerVersion(cfg.server_version);
         // Absent on every server that predates the worktree save gate, which
         // is exactly when the client must not offer the mode (#7113).
@@ -97,6 +111,11 @@ export function AuthInitializer({
         // the persistence contract explicitly.
         configStore
           .getState()
+          .setWebhookPayloadConditionsSupported(
+            cfg.webhook_payload_conditions_supported === true,
+          );
+        configStore
+          .getState()
           .setAgentConversationStartersSupported(
             cfg.agent_conversation_starters_supported === true,
           );
@@ -105,6 +124,10 @@ export function AuthInitializer({
           .setIssueCreatePropertiesSupported(
             cfg.issue_create_properties_supported === true,
           );
+        configStore.getState().setIssueAutoTitleConfig({
+          supported: cfg.issue_auto_title_supported === true,
+          llmEnabled: cfg.issue_auto_title_llm_enabled === true,
+        });
         // Older servers delete a comment's replies with it; promise nothing
         // about replies unless the server declares otherwise.
         configStore
@@ -113,10 +136,15 @@ export function AuthInitializer({
             cfg.comment_delete_keep_replies_supported === true,
           );
         configStore.getState().setThemeStoreEnabled(cfg.theme_store_enabled === true);
+        configStore
+          .getState()
+          .setPasskeySignInAvailable(cfg.passkey_sign_in_available === true);
         configLoadedRef.current = true;
+        configStore.getState().setConfigStatus("ready");
         return true;
       })
       .catch(() => {
+        configStore.getState().setConfigStatus("error");
         configStore.getState().setDaemonConfigStatus("error");
         return false;
       })
@@ -125,7 +153,7 @@ export function AuthInitializer({
       });
     configRequestRef.current = request;
     return request;
-  }, []);
+  }, [qc]);
 
   useEffect(() => {
     // Stamp attribution before anything else — the signup event (server-side)
@@ -203,6 +231,22 @@ export function AuthInitializer({
     };
   }, [loadConfig]);
 
+  // A window left open must notice that billing was turned on (or off) without
+  // a reload. `focus` as well as visibility: Electron can regain focus without
+  // a visibility change. The query's stale time bounds how often this asks.
+  useEffect(() => {
+    const refresh = () => {
+      if (!configLoadedRef.current || document.visibilityState === "hidden") return;
+      void qc.prefetchQuery(billingAvailabilityOptions());
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [qc]);
+
   useEffect(() => {
     const api = getApi();
     let cancelled = false;
@@ -220,6 +264,7 @@ export function AuthInitializer({
         isLoading: false,
         status: "authenticated",
         expired: false,
+        accessNotAllowed: false,
       });
       identifyAnalytics(user.id, { email: user.email, name: user.name });
       if (authRecoveryPendingRef.current) {
@@ -230,14 +275,14 @@ export function AuthInitializer({
       }
     };
 
-    const rejectSession = () => {
+    const rejectSession = (reason?: SessionEndReason) => {
       settled = true;
       window.removeEventListener("online", retryNow);
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       // One teardown for every dead session, whether it died at boot or
       // under a running shell. The api client's 401 hook has normally run
       // this already by the time we get here; the action is idempotent.
-      useAuthStore.getState().sessionExpired();
+      useAuthStore.getState().sessionExpired(reason);
     };
 
     const scheduleRetry = (attempt: () => Promise<void>) => {
@@ -258,6 +303,12 @@ export function AuthInitializer({
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
           rejectSession();
+          return;
+        }
+        // A valid credential the instance's access allowlist refuses will be
+        // refused on every retry; end the session instead of recovering.
+        if (isAccessNotAllowedError(err)) {
+          rejectSession(ACCESS_NOT_ALLOWED_CODE);
           return;
         }
         // Workspace consumers observe this query directly. React Query owns
@@ -289,6 +340,12 @@ export function AuthInitializer({
         if (cancelled) return;
         if (err instanceof ApiError && err.status === 401) {
           rejectSession();
+          return;
+        }
+        // A valid credential the instance's access allowlist refuses will be
+        // refused on every retry; end the session instead of recovering.
+        if (isAccessNotAllowedError(err)) {
+          rejectSession(ACCESS_NOT_ALLOWED_CODE);
           return;
         }
 

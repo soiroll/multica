@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { agentTaskSnapshotOptions } from "@multica/core/agents";
 import { EMPTY_ISSUE_VIEW_PREFERENCE } from "@multica/core/api/schemas";
@@ -20,6 +20,7 @@ import {
 } from "@multica/core/issues/stores/sidebar-tree-store";
 import { spaceForPath } from "@multica/core/paths";
 import { pinListOptions } from "@multica/core/pins/queries";
+import { isProjectActivityShown } from "@multica/core/projects";
 import { projectListOptions } from "@multica/core/projects/queries";
 import type {
   InboxItem,
@@ -33,7 +34,10 @@ import { renderWithI18n } from "../../test/i18n";
 import { NavigationProvider, type NavigationAdapter } from "../../navigation";
 import { KeptRowsRelease, WorkPanel } from "./work-panel";
 
-const apiMock = vi.hoisted(() => ({ listIssueTableRows: vi.fn(), getIssue: vi.fn() }));
+const apiMock = vi.hoisted(() => ({
+  listIssueTableRows: vi.fn(), getIssue: vi.fn(),
+  listArchivedInboxPage: vi.fn(), unarchiveInbox: vi.fn(),
+}));
 const actions = vi.hoisted(() => ({
   sidebar: {
     items: [
@@ -58,6 +62,9 @@ vi.mock("@dnd-kit/core", () => ({
   DndContext: ({ children }: { children: ReactNode }) => <>{children}</>,
   PointerSensor: vi.fn(),
   closestCenter: vi.fn(),
+  pointerWithin: vi.fn(),
+  useDraggable: () => ({ attributes: {}, listeners: {}, setNodeRef: vi.fn(), transform: null, transition: undefined, isDragging: false }),
+  useDroppable: () => ({ setNodeRef: vi.fn(), isOver: false }),
   useSensor: vi.fn(),
   useSensors: vi.fn(),
 }));
@@ -154,6 +161,10 @@ function renderPanel(
   projects: Project[] = [],
   unreadIssueIds: string[] = [],
   inbox: InboxItem[] = [],
+  /** As on web, a push lands only once the next page has loaded ("Finish loading"). */
+  deferPush = false,
+  /** As on desktop: links can open tabs. */
+  desktop = false,
 ) {
   const qc = new QueryClient({ defaultOptions: { queries: { staleTime: Infinity, retry: false } } });
   qc.setQueryData(inboxListOptions("ws-1").queryKey, inbox);
@@ -175,29 +186,53 @@ function renderPanel(
   );
 
   function Harness() {
-    const [pathname, setPathname] = useState(initialPath);
+    const [url, setUrl] = useState(initialPath);
+    const [pathname, search = ""] = url.split("?");
+    const setPathname = (path: string) => {
+      const next = new URL(path, "http://x");
+      setUrl(next.pathname + next.search);
+    };
     // A collapsed sidebar mounts a second panel as its hover peek.
     const [peek, setPeek] = useState(false);
     // A compact sheet unmounts the panel whenever it closes.
     const [sheetOpen, setSheetOpen] = useState(true);
+    const [loading, setLoading] = useState<string | null>(null);
+    const [newTab, setNewTab] = useState<string | null>(null);
+    const openTab = setPathname;
     const adapter: NavigationAdapter = {
-      push: setPathname,
+      openInNewTab: desktop
+        ? (path, _title, opts) => {
+            setNewTab(path);
+            if (opts?.activate) openTab(path);
+          }
+        : undefined,
+      push: deferPush ? setLoading : setPathname,
       replace: setPathname,
       back: vi.fn(),
-      pathname,
-      searchParams: new URLSearchParams(),
+      pathname: pathname!,
+      searchParams: new URLSearchParams(search),
       hash: "",
       getShareableUrl: (path) => path,
     };
     return (
       <NavigationProvider value={adapter}>
         <KeptRowsRelease />
-        {sheetOpen && spaceForPath(pathname) === "work" && <WorkPanel />}
+        <div data-testid="current-url">{url}</div>
+        {sheetOpen && spaceForPath(pathname!) === "work" && <WorkPanel />}
+        <button type="button" onClick={() => newTab && openTab(newTab)}>
+          Switch to new tab
+        </button>
         <button type="button" onClick={() => setPathname("/acme/agents")}>
           Leave Work
         </button>
         <button type="button" onClick={() => setPathname(`/acme/issues/${ISSUE.id}`)}>
           Return to issue
+        </button>
+        <button type="button" onClick={() => setPathname(`/acme/inbox?view=archived&issue=${ISSUE.id}`)}>
+          Open archived issue
+        </button>
+        <button type="button" onClick={() => loading && setPathname(loading)}>
+          Finish loading
         </button>
         <button type="button" onClick={() => setSheetOpen((open) => !open)}>
           Toggle sheet
@@ -236,7 +271,13 @@ beforeEach(() => {
   });
   useActiveIssueViewStore.setState({ active: {} });
   useSidebarKeptStore.setState({ held: {} });
-  useInboxSelectionStore.setState({ sidebarIssueByWorkspace: {} });
+  useInboxSelectionStore.setState({
+    heldRows: {},
+    leftRowKeyByWorkspace: {},
+    sectionTabByWorkspace: {},
+    sectionTabSyncedUrlByWorkspace: {},
+  });
+  apiMock.listArchivedInboxPage.mockResolvedValue({ items: [], nextCursor: null, hasMore: false });
   apiMock.listIssueTableRows.mockResolvedValue({
     rows: [ISSUE, OTHER].map((issue) => ({ issue })),
     total: 2,
@@ -269,10 +310,41 @@ function inboxItem(issue: Issue): InboxItem {
 }
 
 describe("WorkPanel sections", () => {
-  it("orders Inbox, Pinned, Views, Projects", () => {
+  const sections = () => Array.from(document.querySelectorAll<HTMLElement>("[data-mc='panel-section']"));
+  const labels = () => sections().map((section) => section.querySelector("h3")?.textContent);
+
+  it("orders Pinned, Inbox, Views, Projects", () => {
     renderPanel("/acme/my-issues", [PIN], [PROJECT]);
-    const labels = Array.from(document.querySelectorAll("[data-mc='panel-section'] h3"), (h) => h.textContent);
-    expect(labels).toEqual(["Inbox", "Pinned", "Views", "Projects"]);
+    expect(labels()).toEqual(["Pinned", "Inbox", "Views", "Projects"]);
+  });
+
+  // The panel body drops the top margin of a section that is its first child.
+  it("starts the panel with its first section, with or without pins", () => {
+    renderPanel("/acme/my-issues", [PIN], [PROJECT]);
+    expect(sections()[0]!.parentElement!.firstElementChild).toBe(sections()[0]);
+    cleanup();
+
+    renderPanel("/acme/my-issues", [], [PROJECT]);
+    expect(labels()[0]).toBe("Inbox");
+    expect(sections()[0]!.parentElement!.firstElementChild).toBe(sections()[0]);
+  });
+});
+
+describe("WorkPanel and project activity", () => {
+  it("shows projects' recent activity only while its open Projects section is ordered by it", () => {
+    let qc = renderPanel("/acme/my-issues", [], [PROJECT]);
+    expect(isProjectActivityShown(qc, "ws-1")).toBe(false);
+    cleanup();
+
+    useSidebarTreeStore.setState({ projectSettings: { ...DEFAULT_SIDEBAR_PROJECT_SETTINGS, ordering: "updated" } });
+    qc = renderPanel("/acme/my-issues", [], [PROJECT]);
+    expect(isProjectActivityShown(qc, "ws-1")).toBe(true);
+    act(() => useSidebarTreeStore.setState({ projectsCollapsed: true }));
+    expect(isProjectActivityShown(qc, "ws-1")).toBe(false);
+    act(() => useSidebarTreeStore.setState({ projectsCollapsed: false }));
+    expect(isProjectActivityShown(qc, "ws-1")).toBe(true);
+    cleanup();
+    expect(isProjectActivityShown(qc, "ws-1")).toBe(false);
   });
 });
 
@@ -280,7 +352,7 @@ describe("WorkPanel Inbox highlight", () => {
   const inInbox = () => document.querySelector('[data-sidebar-list="inbox"]') as HTMLElement;
   const inMyIssues = () => document.querySelector('[data-sidebar-list="builtin:my_work"]') as HTMLElement;
 
-  it("lights an issue opened from the Inbox there only", async () => {
+  it("lights the notification the Inbox page has open there only", async () => {
     renderPanel("/acme/my-issues", [], [], [], [inboxItem(ISSUE)]);
     await within(await waitFor(inMyIssues)).findByRole("link", { name: ISSUE.title });
     fireEvent.click(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME }));
@@ -300,28 +372,40 @@ describe("WorkPanel Inbox highlight", () => {
     expect(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME })).not.toHaveAttribute("aria-current");
   });
 
-  it("lights the issue the issue header moved on to from the Inbox", async () => {
-    useInboxSelectionStore.setState({ sidebarIssueByWorkspace: { "ws-1": ISSUE.id } });
+  it("lights no Inbox row on an issue's own page, even for an issue in the Inbox", async () => {
     renderPanel(`/acme/issues/${ISSUE.id}`, [], [], [], [inboxItem(ISSUE)]);
 
-    await waitFor(() =>
-      expect(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME })).toHaveAttribute("aria-current", "page"),
-    );
-    expect(allIssues()).not.toHaveAttribute("aria-current");
+    const row = await within(await waitFor(inInbox)).findByRole("link", { name: INBOX_ROW_NAME });
+    expect(row).toHaveAttribute("href", `/acme/inbox?issue=${ISSUE.id}`);
+    expect(row).not.toHaveAttribute("aria-current");
   });
 
-  it("falls back to the other lists once the notification is archived", async () => {
+  it("keeps the open row lit in place once its notification is archived some other way", async () => {
     const qc = renderPanel("/acme/my-issues", [], [], [], [inboxItem(ISSUE)]);
     await within(await waitFor(inMyIssues)).findByRole("link", { name: ISSUE.title });
     fireEvent.click(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME }));
     act(() => {
-      qc.setQueryData(inboxListOptions("ws-1").queryKey, [{ ...inboxItem(ISSUE), archived: true }]);
+      qc.setQueryData(inboxListOptions("ws-1").queryKey, []);
     });
 
-    await waitFor(() =>
-      expect(within(inMyIssues()).getByRole("link", { name: ISSUE.title })).toHaveAttribute("aria-current", "page"),
-    );
-    expect(inInbox()).toBeNull();
+    const row = await within(inInbox()).findByRole("link", { name: /Leaves the Inbox when you move on/ });
+    expect(row).toHaveAttribute("aria-current", "page");
+    expect(within(inMyIssues()).getByRole("link", { name: ISSUE.title })).not.toHaveAttribute("aria-current");
+    expect(allIssues()).not.toHaveAttribute("aria-current");
+  });
+
+  it("lights nothing else once an Inbox action took the open row with nothing left to open", async () => {
+    const qc = renderPanel("/acme/my-issues", [], [], [], [inboxItem(ISSUE)]);
+    await within(await waitFor(inMyIssues)).findByRole("link", { name: ISSUE.title });
+    fireEvent.click(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME }));
+    act(() => {
+      useInboxSelectionStore.getState().leaveRow("ws-1", ISSUE.id);
+      qc.setQueryData(inboxListOptions("ws-1").queryKey, []);
+    });
+
+    await waitFor(() => expect(inInbox()).toBeNull());
+    expect(within(inMyIssues()).getByRole("link", { name: ISSUE.title })).not.toHaveAttribute("aria-current");
+    expect(allIssues()).not.toHaveAttribute("aria-current");
   });
 
   it("lights an issue opened from a row's hover card in the Inbox", async () => {
@@ -355,6 +439,82 @@ describe("WorkPanel Inbox highlight", () => {
     await within(inInbox()).findByRole("link", { name: /^Other 4/ });
     expect(within(inInbox()).getByRole("link", { name: INBOX_ROW_NAME })).toHaveAttribute("aria-current", "page");
     expect(within(inMyIssues()).getByRole("link", { name: ISSUE.title })).not.toHaveAttribute("aria-current");
+  });
+});
+
+describe("WorkPanel Inbox highlight while the next page loads", () => {
+  const inInbox = () => document.querySelector('[data-sidebar-list="inbox"]') as HTMLElement;
+  const inMyIssues = () => document.querySelector('[data-sidebar-list="builtin:my_work"]') as HTMLElement;
+  const inboxRow = (issue: Issue) => within(inInbox()).getByRole("link", { name: new RegExp(`^${issue.title}`) });
+  const finishLoading = () => fireEvent.click(screen.getByRole("button", { name: "Finish loading" }));
+
+  // Under the collapsed Projects section, an issue without a project that no
+  // other row marks lights All issues.
+  async function openFromInbox(expanded: string[]) {
+    useSidebarTreeStore.setState({ expanded, projectsCollapsed: true });
+    const qc = renderPanel("/acme/my-issues", [], [], [], [inboxItem(ISSUE), inboxItem(OTHER)], true);
+    act(() => {
+      qc.setQueryData(issueDetailOptions("ws-1", ISSUE.id).queryKey, ISSUE);
+    });
+    fireEvent.click(inboxRow(ISSUE));
+    finishLoading();
+    expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+    return qc;
+  }
+
+  it("keeps the open issue lit in the Inbox until the next notification's page arrives", async () => {
+    await openFromInbox([]);
+    fireEvent.click(inboxRow(OTHER));
+
+    expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+    expect(allIssues()).not.toHaveAttribute("aria-current");
+
+    finishLoading();
+    expect(inboxRow(OTHER)).toHaveAttribute("aria-current", "page");
+    expect(inboxRow(ISSUE)).not.toHaveAttribute("aria-current");
+  });
+
+  it("keeps the open issue lit in the Inbox until an issue clicked in a view arrives", async () => {
+    await openFromInbox(["builtin:my_work"]);
+    fireEvent.click(await within(await waitFor(inMyIssues)).findByRole("link", { name: OTHER.title }));
+
+    expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+    expect(within(inMyIssues()).getByRole("link", { name: ISSUE.title })).not.toHaveAttribute("aria-current");
+    expect(allIssues()).not.toHaveAttribute("aria-current");
+
+    finishLoading();
+    expect(within(inMyIssues()).getByRole("link", { name: OTHER.title })).toHaveAttribute("aria-current", "page");
+    expect(inboxRow(ISSUE)).not.toHaveAttribute("aria-current");
+  });
+
+  it.each([{ metaKey: true }, { ctrlKey: true }, { metaKey: true, shiftKey: true }])(
+    "keeps the open notification lit when another opens in a new tab (%o)",
+    async (modifiers) => {
+      await openFromInbox([]);
+      fireEvent.click(inboxRow(OTHER), modifiers);
+
+      expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+      // Nothing was left pending for a later page to settle.
+      finishLoading();
+      expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+    },
+  );
+
+});
+
+describe("WorkPanel Inbox across desktop tabs", () => {
+  const inInbox = () => document.querySelector('[data-sidebar-list="inbox"]') as HTMLElement;
+  const inboxRow = (issue: Issue) => within(inInbox()).getByRole("link", { name: new RegExp(`^${issue.title}`) });
+
+  it("lights each tab's own notification after a Cmd-click opens another in a background tab", async () => {
+    renderPanel("/acme/my-issues", [], [], [], [inboxItem(ISSUE), inboxItem(OTHER)], false, true);
+    fireEvent.click(inboxRow(ISSUE));
+    fireEvent.click(inboxRow(OTHER), { metaKey: true });
+    expect(inboxRow(ISSUE)).toHaveAttribute("aria-current", "page");
+
+    fireEvent.click(screen.getByRole("button", { name: "Switch to new tab" }));
+    expect(inboxRow(OTHER)).toHaveAttribute("aria-current", "page");
+    expect(inboxRow(ISSUE)).not.toHaveAttribute("aria-current");
   });
 });
 
@@ -654,5 +814,104 @@ describe("WorkPanel and the open issue's project", () => {
     });
     expect(litIssueRows()).toEqual([within(list).getByRole("link", { name: ISSUE.title })]);
     await waitFor(() => expect(useSidebarTreeStore.getState().locate).toBeNull());
+  });
+
+  it("scrolls to the issue only once its project has finished opening", async () => {
+    const qc = renderPanel(`/acme/issues/${ISSUE.id}`, [], [PROJECT]);
+    await openInProject(qc);
+    await screen.findByRole("link", { name: ISSUE.title });
+
+    const heights: string[] = [];
+    const original = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = function (this: Element) {
+      const list = this.closest("[data-sidebar-list]");
+      if (list) heights.push(list.parentElement!.style.height);
+    };
+    try {
+      act(() => {
+        useSidebarTreeStore.getState().requestLocate({ issueId: ISSUE.id, source: PROJECT_SOURCE });
+      });
+      await waitFor(() => expect(useSidebarTreeStore.getState().locate).toBeNull());
+      expect(heights).toEqual(["auto"]);
+    } finally {
+      Element.prototype.scrollIntoView = original;
+    }
+  });
+});
+
+describe("KeptRowsRelease Inbox Zero undo", () => {
+  it.each(["stay", "leave"])("respects the current page after a pending archive restore outlives the sheet (%s)", async (route) => {
+    const archive = [ISSUE, OTHER].map((issue) => ({ ...inboxItem(issue), archived: true }));
+    apiMock.listArchivedInboxPage.mockResolvedValue({ items: archive, nextCursor: null, hasMore: false });
+    let finish!: () => void;
+    apiMock.unarchiveInbox.mockImplementationOnce(() => new Promise((resolve) => {
+      finish = () => resolve({ archived: false, count: 1 });
+    }));
+    renderPanel(`/acme/inbox?view=archived&issue=${ISSUE.id}`);
+    const [restore] = await screen.findAllByRole("button", { name: "Move back to Inbox" });
+    fireEvent.click(restore!);
+    await waitFor(() => expect(apiMock.unarchiveInbox).toHaveBeenCalledWith(`inbox-${ISSUE.id}`));
+    fireEvent.click(screen.getByRole("button", { name: "Toggle sheet" }));
+    const url = screen.getByTestId("current-url");
+    if (route === "leave") {
+      fireEvent.click(screen.getByRole("button", { name: "Return to issue" }));
+      expect(url.textContent).toBe(`/acme/issues/${ISSUE.id}`);
+    }
+    await act(async () => finish());
+    expect(url.textContent).toBe(route === "leave"
+      ? `/acme/issues/${ISSUE.id}`
+      : `/acme/inbox?view=archived&issue=${OTHER.id}`);
+  });
+
+  const cleared = () => useInboxSelectionStore.getState().lastClearedByWorkspace["ws-1"];
+  const recordCleared = () =>
+    useInboxSelectionStore.getState().recordLastCleared("ws-1", {
+      kind: "archived",
+      itemId: `inbox-${ISSUE.id}`,
+      key: ISSUE.id,
+      label: ISSUE.identifier,
+      href: `/acme/issues/${ISSUE.identifier}`,
+      clearedAt: 1,
+    });
+
+  beforeEach(() => useInboxSelectionStore.setState({ lastClearedByWorkspace: {} }));
+
+  it("forgets it once the Inbox is left, even for the issue it cleared", () => {
+    recordCleared();
+    renderPanel("/acme/inbox");
+    expect(cleared()).toBeDefined();
+
+    fireEvent.click(screen.getByRole("button", { name: "Return to issue" }));
+    expect(cleared()).toBeUndefined();
+  });
+
+  it("releases a held live Inbox row when opening the same issue in Archived, so switching back to Inbox does not ghost it", () => {
+    const qc = renderPanel(`/acme/inbox?issue=${ISSUE.id}`, [], [], [], [inboxItem(ISSUE)]);
+    expect(screen.getByRole("link", { name: INBOX_ROW_NAME })).toHaveAttribute("aria-current", "page");
+    expect(useInboxSelectionStore.getState().heldRows["ws-1:section"]?.key).toBe(ISSUE.id);
+
+    // Archive removes it from the live list, then opening it from Archived must release the live held row.
+    act(() => {
+      qc.setQueryData(inboxListOptions("ws-1").queryKey, []);
+    });
+    expect(screen.getByRole("link", { name: INBOX_ROW_NAME })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open archived issue" }));
+    expect(useInboxSelectionStore.getState().heldRows["ws-1:section"]).toBeUndefined();
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Inbox/ }));
+    expect(screen.queryByRole("link", { name: INBOX_ROW_NAME })).toBeNull();
+  });
+
+  it("preserves a manual sidebar tab switch across hover-peek mounts while an archived issue stays open", () => {
+    renderPanel(`/acme/inbox?view=archived&issue=${ISSUE.id}`, [], [], [], [inboxItem(OTHER)]);
+    expect(screen.getByRole("tab", { name: /^Archived/ })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("tab", { name: /^Inbox/ }));
+    expect(screen.getByRole("tab", { name: /^Inbox/ })).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.click(screen.getByRole("button", { name: "Open peek" }));
+    const peek = screen.getByTestId("peek");
+    expect(within(peek).getByRole("tab", { name: /^Inbox/ })).toHaveAttribute("aria-selected", "true");
   });
 });

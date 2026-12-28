@@ -100,7 +100,13 @@ func TestWorkspaceOwnerJoinsPrivateProject(t *testing.T) {
 	// Only the owner has this way in.
 	join(f.outsideAdmin, f.projectID).Want(http.StatusForbidden)
 	join(f.outsider, f.projectID).Want(http.StatusForbidden)
-	if members := projectMemberIDs(t, f.projectID); members[f.outsideAdmin] || members[f.outsider] {
+	// Machine credentials carry the owner's user id but not their way in.
+	for _, source := range []string{"task_token"} {
+		req := withURLParam(asUser(newRequest(http.MethodPost, "/api/projects/"+f.projectID+"/join", nil), testUserID), "id", f.projectID)
+		req.Header.Set("X-Actor-Source", source)
+		testutil.Call(t, testHandler.JoinPrivateProject, req).Want(http.StatusForbidden)
+	}
+	if members := projectMemberIDs(t, f.projectID); members[f.outsideAdmin] || members[f.outsider] || members[testUserID] {
 		t.Fatalf("a refused join still added a member: %v", members)
 	}
 	join(testUserID, "00000000-0000-0000-0000-0000000000ff").Want(http.StatusNotFound)

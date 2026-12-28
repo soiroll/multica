@@ -7,6 +7,14 @@ import { SpacePanel } from "./space-panel";
 
 const navigation = vi.hoisted(() => ({ pathname: "/acme/issues" }));
 
+vi.mock("@multica/core/paths", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/paths")>()),
+  useCurrentWorkspace: () => null,
+}));
+vi.mock("@multica/core/permissions", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@multica/core/permissions")>()),
+  useIsGuest: () => false,
+}));
 vi.mock("../navigation", () => ({
   useNavigation: () => ({ pathname: navigation.pathname }),
 }));
@@ -53,6 +61,9 @@ describe("SpacePanel", () => {
   it("renders the current space's panel", () => {
     renderPanel();
     expect(panel()).toHaveAttribute("data-state", "expanded");
+    expect(panel()).toHaveAttribute("data-mc", "sidebar");
+    expect(panel()).toHaveClass("bg-sidebar");
+    expect(panel()?.firstElementChild).not.toHaveClass("bg-sidebar");
     expect(screen.getByTestId("work-panel")).toBeInTheDocument();
   });
 
